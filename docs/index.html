@@ -53,8 +53,9 @@ a{color:var(--g)}
   <div class="card"><svg id="rchart" height="150" aria-label="Daily rain, last 7 days"></svg></div>
   <div class="card scroll"><table id="days"><thead><tr><th>Day</th><th>Min °C</th><th>Max °C</th><th>Rain mm</th><th>Humid h (RH ≥ 90 %)</th><th>Frost h (≤ 0 °C)</th><th>GDD 10</th><th>Data</th></tr></thead><tbody></tbody></table></div>
 
-  <h2>Since collection began</h2>
+  <h2>Season since 1 November</h2>
   <div class="tiles" id="season"></div>
+  <p class="note" id="estNote">Grey dashed line and “model” rows: <b>estimate</b> for the days before the station data were collected (Open-Meteo historical weather model at the station's position and elevation, CC BY 4.0). Model rain can be badly wrong – replace with station data when available.</p>
   <p class="note">Utah chill units from hourly means (running total, not below 0). GDD base 10 °C from daily (max + min) / 2. Days with less than 80 % of the 10-minute readings are marked in the table.</p>
 
   <h2>Department of Meteorology graphs (live)</h2>
@@ -70,18 +71,20 @@ const num=v=>v===''||v==null?null:+v;
 const dkey=t=>t.slice(0,10);
 const fmtD=d=>new Date(d+'T12:00').toLocaleDateString('en-GB',{weekday:'short',day:'numeric',month:'short'});
 const ls=d=>{const z=n=>String(n).padStart(2,'0');return `${d.getFullYear()}-${z(d.getMonth()+1)}-${z(d.getDate())} ${z(d.getHours())}:${z(d.getMinutes())}`};
-let R7=[],DD7=[];
+let R7=[],DD7=[];const SEASON='2026-11-01';
 const f1=v=>v==null||isNaN(v)?'–':v.toFixed(1);
 
 async function load(s){
   if(cache[s])return cache[s];
   const files=(idx?.files||[]).filter(f=>f.startsWith(s+'_'));
-  const rows=[];
-  for(const f of files){
+  let rows=[];
+  for(const f of files){const est=f.includes('_model');
     const txt=await fetch('data/'+f+'?v='+Date.now()).then(r=>r.ok?r.text():'').catch(()=> '');
     const [h,...ls]=txt.trim().split('\n'); if(!h)continue; const H=h.split(',');
-    for(const l of ls){const c=l.split(',');const o={};H.forEach((k,i)=>o[k]=k==='time'?c[i]:num(c[i]));rows.push(o)}
+    for(const l of ls){const c=l.split(',');const o={est,w:est?1:1/6};H.forEach((k,i)=>o[k]=k==='time'?c[i]:num(c[i]));rows.push(o)}
   }
+  const first=rows.filter(r=>!r.est).map(r=>r.time).sort()[0];
+  rows=rows.filter(r=>!r.est||(r.time>=SEASON&&(!first||r.time<first)));
   rows.sort((a,b)=>a.time<b.time?-1:1);
   return cache[s]=rows;
 }
@@ -91,8 +94,8 @@ function days(rows){
   return [...m].map(([d,rs])=>{
     const T=rs.map(r=>r.t).filter(v=>v!=null);
     const mn=T.length?Math.min(...T):null,mx=T.length?Math.max(...T):null;
-    return {d,n:rs.length,min:mn,max:mx,rain:rs.reduce((s,r)=>s+(r.rain||0),0),
-      humid:rs.filter(r=>r.rh!=null&&r.rh>=90).length/6,frost:rs.filter(r=>r.t!=null&&r.t<=0).length/6,
+    return {d,n:rs.length,est:rs.some(r=>r.est),mix:rs.some(r=>r.est)&&rs.some(r=>!r.est),hrs:rs.reduce((s,r)=>s+r.w,0),min:mn,max:mx,rain:rs.reduce((s,r)=>s+(r.rain||0),0),
+      humid:rs.filter(r=>r.rh!=null&&r.rh>=90).reduce((s,r)=>s+r.w,0),frost:rs.filter(r=>r.t!=null&&r.t<=0).reduce((s,r)=>s+r.w,0),
       gdd:mn!=null?Math.max(0,(mn+mx)/2-10):null}});
 }
 function utah(rows){
@@ -109,14 +112,15 @@ function lineChart(svg,rows){
   const t0=+new Date(pts[0].time.replace(' ','T')),t1=+new Date(pts.at(-1).time.replace(' ','T'));
   let lo=Math.floor(Math.min(...pts.map(r=>r.t))),hi=Math.ceil(Math.max(...pts.map(r=>r.t)));if(hi-lo<4){hi+=2;lo-=2}
   const x=t=>p.l+(t-t0)/(t1-t0||1)*(W-p.l-p.r),y=v=>p.t+(hi-v)/(hi-lo)*(H-p.t-p.b);
-  let path='',prev=null;
-  for(const r of pts){const t=+new Date(r.time.replace(' ','T'));path+=(prev&&t-prev>40*60e3?'M':(path?'L':'M'))+x(t).toFixed(1)+','+y(r.t).toFixed(1);prev=t}
+  let path='',pathE='',prev=null,pe=null;
+  for(const r of pts){const t=+new Date(r.time.replace(' ','T'));const s=x(t).toFixed(1)+','+y(r.t).toFixed(1);
+    if(r.est){pathE+=(pe&&t-pe<=90*60e3?'L':'M')+s;pe=t}else{path+=(prev&&t-prev<=40*60e3?'L':'M')+s;prev=t}}
   const ticks=[];for(let v=Math.ceil(lo/2)*2;v<=hi;v+=hi-lo>16?4:2)ticks.push(v);
   const days=[];const d=new Date(t0);d.setHours(24,0,0,0);for(;+d<t1;d.setDate(d.getDate()+1))days.push(+d);
   svg.innerHTML=ticks.map(v=>`<line x1="${p.l}" x2="${W-p.r}" y1="${y(v)}" y2="${y(v)}" stroke="currentColor" opacity=".12"/><text x="${p.l-4}" y="${y(v)+4}" text-anchor="end" font-size="11" fill="currentColor" opacity=".7">${v}</text>`).join('')
    +(lo<0?`<line x1="${p.l}" x2="${W-p.r}" y1="${y(0)}" y2="${y(0)}" stroke="var(--cold)" stroke-dasharray="4 3"/>`:'')
    +days.map(t=>`<line x1="${x(t)}" x2="${x(t)}" y1="${p.t}" y2="${H-p.b}" stroke="currentColor" opacity=".12"/><text x="${x(t)+3}" y="${H-8}" font-size="11" fill="currentColor" opacity=".7">${new Date(t).toLocaleDateString('en-GB',{day:'numeric',month:'short'})}</text>`).join('')
-   +`<path d="${path}" fill="none" stroke="var(--hot)" stroke-width="1.8"/><text x="${p.l}" y="${p.t+2}" font-size="12" fill="currentColor" opacity=".8">Temperature °C</text>`;
+   +`<path d="${pathE}" fill="none" stroke="var(--mut)" stroke-width="1.6" stroke-dasharray="5 3"/><path d="${path}" fill="none" stroke="var(--hot)" stroke-width="1.8"/><text x="${p.l}" y="${p.t+2}" font-size="12" fill="currentColor" opacity=".8">Temperature °C</text>`;
 }
 function barChart(svg,ds){
   const W=svg.clientWidth||600,H=150,p={l:34,r:8,t:18,b:24};svg.setAttribute('viewBox',`0 0 ${W} ${H}`);
@@ -141,9 +145,10 @@ async function render(){
   const t7=ls(new Date(new Date(last.time.replace(' ','T'))-7*864e5));
   const r7=rows.filter(r=>r.time>=t7); R7=r7; lineChart($('tchart'),r7);
   const D=days(rows), D7=D.slice(-7); DD7=D7; barChart($('rchart'),D7);
-  $('days').tBodies[0].innerHTML=D7.slice().reverse().map(d=>`<tr><td>${fmtD(d.d)}</td><td>${f1(d.min)}</td><td>${f1(d.max)}</td><td>${d.rain.toFixed(1)}</td><td>${d.humid.toFixed(1)}</td><td class="${d.frost?'warn':''}">${d.frost.toFixed(1)}</td><td>${f1(d.gdd)}</td><td>${Math.round(d.n/144*100)}%${d.n<115?' ⚠':''}</td></tr>`).join('');
+  $('days').tBodies[0].innerHTML=D7.slice().reverse().map(d=>`<tr><td>${fmtD(d.d)}</td><td>${f1(d.min)}</td><td>${f1(d.max)}</td><td>${d.rain.toFixed(1)}</td><td>${d.humid.toFixed(1)}</td><td class="${d.frost?'warn':''}">${d.frost.toFixed(1)}</td><td>${f1(d.gdd)}</td><td>${d.mix?'model + station':d.est?'model':Math.round(d.hrs/24*100)+'%'+(d.hrs<19.2&&d.d!==today?' ⚠':'')}</td></tr>`).join('');
   const rainTot=D.reduce((s,d)=>s+d.rain,0);
-  tiles('season',[[fmtD(D[0].d),'Collection start'],[rainTot.toFixed(1),'Rain, mm'],[D.filter(d=>d.rain>=1).length,'Rain days ≥ 1 mm'],
+  const nEst=D.filter(d=>d.est).length;
+  tiles('season',[[fmtD(D[0].d),nEst?`Season start · ${nEst} days model estimate`:'Collection start'],[rainTot.toFixed(1),'Rain, mm'],[D.filter(d=>d.rain>=1).length,'Rain days ≥ 1 mm'],
     [Math.round(utah(rows)),'Utah chill units'],[D.reduce((s,d)=>s+d.frost,0).toFixed(1),'Frost hours'],[D.reduce((s,d)=>s+(d.gdd||0),0).toFixed(0),'GDD base 10']]);
 }
 $('nav').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;st=b.dataset.s;render()});
